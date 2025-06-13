@@ -85,6 +85,9 @@ static Bool no_daemon = False;
 /* mime_type: MIME type string for selection target, NULL for default text */
 static char * mime_type = NULL;
 
+/* sel_length: Actual length of selection data for binary MIME types */
+static size_t sel_length = 0;
+
 /*
  * is_text_mime_type (mime_type)
  *
@@ -95,7 +98,7 @@ static Bool
 is_text_mime_type (const char * mime_type)
 {
 	if (!mime_type) return False;
-	
+
 	/* Text-like MIME types that should provide text fallbacks */
 	if (strncmp(mime_type, "text/", 5) == 0) return True;
 	if (strncmp(mime_type, "application/json", 16) == 0) return True;
@@ -110,7 +113,7 @@ is_text_mime_type (const char * mime_type)
 		if (strncmp(subtype, "python", 6) == 0) return True;
 		if (strncmp(subtype, "ruby", 4) == 0) return True;
 	}
-	
+
 	return False;
 }
 
@@ -987,6 +990,9 @@ try_read:
 
   print_debug (D_TRACE, "Accumulated %d bytes input", total_input);
 
+  /* Set global length for binary data handling */
+  sel_length = total_input;
+
   return read_buffer;
 }
 
@@ -1504,9 +1510,18 @@ handle_mime_string (Display * display, Window requestor, Atom property,
                     unsigned char * sel, Atom selection, Time time,
                     MultTrack * mparent)
 {
+	size_t data_length;
+
+	/* Use actual byte length for binary data, strlen for text data */
+	if (mime_type && !is_text_mime_type(mime_type) && sel_length > 0) {
+		data_length = sel_length;
+	} else {
+		data_length = xs_strlen(sel);
+	}
+
 	return
 		change_property (display, requestor, property, mime_atom, 8,
-		                 PropModeReplace, sel, xs_strlen(sel),
+		                 PropModeReplace, sel, data_length,
 		                 selection, time, mparent);
 }
 
@@ -1560,7 +1575,7 @@ process_multiple (MultTrack * mt, Bool do_parent)
       retval |= handle_delete (mt->display, mt->requestor, mt->atoms[i+1]);
     } else if (mime_type && !is_text_mime_type(mime_type)) {
       /* ================================================================
-       * If non-text MIME type set, everything after this point is ignored  
+       * If non-text MIME type set, everything after this point is ignored
        * ================================================================ */
       mt->atoms[i] = None;
     } else if (mt->atoms[i] == XA_STRING || mt->atoms[i] == text_atom) {
@@ -2398,17 +2413,17 @@ main(int argc, char *argv[])
     unsigned char * value;
     Atom * atoms;
     unsigned long i;
-    
+
     /* Find the selection to query */
     if (want_clipboard) {
       selection = XInternAtom (display, "CLIPBOARD", False);
     }
-    
+
     /* Request TARGETS from selection owner */
     prop = XInternAtom (display, "XSEL_QUERY", False);
     XConvertSelection (display, selection, targets_atom, prop, window, timestamp);
     XSync (display, False);
-    
+
     /* Wait for the response */
     while (1) {
       XNextEvent (display, &event);
@@ -2418,12 +2433,12 @@ main(int argc, char *argv[])
           fflush (stdout);
           exit (0);
         }
-        
+
         /* Get the TARGETS property */
         XGetWindowProperty (event.xselection.display, event.xselection.requestor,
                            event.xselection.property, 0L, 1000000, True,
                            XA_ATOM, &target, &format, &length, &bytesafter, &value);
-        
+
         if (target == XA_ATOM && format == 32 && length > 0) {
           atoms = (Atom *) value;
           for (i = 0; i < length; i++) {
@@ -2432,7 +2447,7 @@ main(int argc, char *argv[])
         } else {
           printf ("Invalid TARGETS response\n");
         }
-        
+
         if (value) XFree (value);
         break;
       }
